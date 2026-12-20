@@ -3303,5 +3303,132 @@ if (document.readyState === 'loading') {
   initApp();
 }
 </script>
-</body>
+  <style>
+  .it-hud-bar {
+    position: fixed; right: 14px; bottom: 14px; z-index: 950;
+    display: flex; gap: 8px; align-items: center;
+    padding: 8px 12px; border-radius: 14px;
+    background: rgba(24, 29, 43, 0.78);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(255,255,255,0.14); color: #f3f5f9;
+    font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  }
+  .it-hud-bar button {
+    border: 1px solid rgba(255,255,255,0.16); border-radius: 9px;
+    background: rgba(255,255,255,0.08); color: inherit;
+    padding: 5px 9px; cursor: pointer; font: inherit;
+  }
+  .it-hud-bar button.active { background: #0a84ff; border-color: #0a84ff; }
+
+  .token-moving.anim-march  { animation: itTokMarch  0.30s steps(2, end) infinite; }
+  .token-moving.anim-glide  { animation: itTokGlide  0.44s ease-in-out infinite; }
+  .token-moving.anim-bounce { animation: itTokBounce 0.32s cubic-bezier(.2,.9,.3,1) infinite; }
+  .token-moving.anim-rock   { animation: itTokRock   0.72s ease-in-out infinite; }
+  .token-moving.anim-gallop { animation: itTokGallop 0.25s ease-in-out infinite; }
+  .token-moving.anim-hop    { animation: itTokHop    0.31s cubic-bezier(.15,.95,.25,1) infinite; }
+
+  @keyframes itTokMarch  { 0%,100% { transform: translateY(0) rotate(-5deg); } 50% { transform: translateY(-5px) rotate(5deg); } }
+  @keyframes itTokGlide  { 0%,100% { transform: translateY(-8px) scale(1.12) rotate(-4deg); } 50% { transform: translateY(-14px) scale(1.18) rotate(3deg); } }
+  @keyframes itTokBounce { 0%,100% { transform: translateY(0) scale(1.14,0.8); } 45% { transform: translateY(-13px) scale(.94,1.08); } }
+  @keyframes itTokRock   { 0%,100% { transform: translateY(-2px) rotate(-7deg); } 50% { transform: translateY(2px) rotate(7deg); } }
+  @keyframes itTokGallop { 0%,100% { transform: translateY(0) rotate(-8deg); } 35% { transform: translateY(-9px) rotate(6deg); } 70% { transform: translateY(-3px) rotate(-4deg); } }
+  @keyframes itTokHop    { 0%,100% { transform: translateY(0) scale(1.18,.76); } 55% { transform: translateY(-18px) scale(.9,1.14); } }
+
+  .cell-tokens-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 2px !important;
+    align-items: center; justify-items: center;
+  }
+</style>
+
+<div class="it-hud-bar" id="itAudioHud">
+  <button type="button" id="itMusicBtn">♪ Музыка</button>
+  <button type="button" id="itSfxBtn">🔊 Звуки</button>
+  <span id="itPlayersBadge">До 6 игроков</span>
+</div>
+
+<script>
+(() => {
+  const MAX_PLAYERS = 6;
+  const TOKENS_6 = [
+    { id: 'soldier',  label: 'Солдат',   emoji: '🪖', anim: 'march',  stepMs: 300, sound: 'soldier' },
+    { id: 'plane',    label: 'Самолёт',  emoji: '✈️', anim: 'glide',  stepMs: 220, sound: 'plane' },
+    { id: 'ball',     label: 'Мяч',      emoji: '⚽', anim: 'bounce', stepMs: 320, sound: 'ball' },
+    { id: 'ship',     label: 'Корабль',  emoji: '🚢', anim: 'rock',   stepMs: 360, sound: 'ship' },
+    { id: 'rider',    label: 'Всадник',  emoji: '🏇', anim: 'gallop', stepMs: 250, sound: 'rider' },
+    { id: 'kangaroo', label: 'Кенгуру',  emoji: '🦘', anim: 'hop',    stepMs: 310, sound: 'kangaroo' },
+  ];
+  const PALETTE_6 = ['#0A84FF', '#FF453A', '#30D158', '#FF9F0A', '#BF5AF2', '#32ADE6'];
+
+  const AudioEngine = (() => {
+    let ctx = null, bgmGain = null, sfxGain = null, timer = null;
+    let musicOn = false, sfxOn = true;
+
+    function ensureCtx() {
+      if (ctx) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      ctx = new AC();
+      bgmGain = ctx.createGain(); bgmGain.gain.value = 0.07; bgmGain.connect(ctx.destination);
+      sfxGain = ctx.createGain(); sfxGain.gain.value = 0.25; sfxGain.connect(ctx.destination);
+    }
+    function tone(freq, dur, type = 'sine', vol = 0.2, delay = 0, out = sfxGain) {
+      if (!ctx || !out) return;
+      const t = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type; osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g); g.connect(out);
+      osc.start(t); osc.stop(t + dur + 0.03);
+    }
+    function playStep(kind) {
+      if (!sfxOn) return;
+      ensureCtx(); if (ctx?.state === 'suspended') ctx.resume();
+      const map = {
+        soldier:  () => { tone(130, 0.07, 'triangle', 0.35); tone(95, 0.05, 'square', 0.12, 0.02); },
+        plane:    () => { tone(520, 0.12, 'sawtooth', 0.08); tone(710, 0.1, 'sine', 0.09, 0.03); },
+        ball:     () => { tone(260, 0.09, 'sine', 0.3); tone(420, 0.08, 'sine', 0.18, 0.04); },
+        ship:     () => { tone(110, 0.22, 'sine', 0.24); tone(145, 0.18, 'triangle', 0.1, 0.06); },
+        rider:    () => { tone(190, 0.06, 'triangle', 0.26); tone(235, 0.06, 'triangle', 0.22, 0.09); },
+        kangaroo: () => { tone(210, 0.08, 'sine', 0.25); tone(540, 0.11, 'sine', 0.2, 0.05); },
+      };
+      (map[kind] || map.ball)();
+    }
+    function toggleMusic() {
+      ensureCtx(); if (ctx?.state === 'suspended') ctx.resume();
+      musicOn = !musicOn;
+      clearInterval(timer);
+      if (!musicOn) return;
+      const chords = [[261.6, 329.6, 392.0], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.6]];
+      let step = 0;
+      const tick = () => {
+        if (!musicOn) return;
+        const ch = chords[step++ % chords.length];
+        ch.forEach((f, i) => tone(f, 1.35, 'sine', 0.12, i * 0.06, bgmGain));
+      };
+      tick();
+      timer = setInterval(tick, 1800);
+    }
+    return { playStep, toggleMusic, isMusicOn: () => musicOn, toggleSfx: () => (sfxOn = !sfxOn), isSfxOn: () => sfxOn };
+  })();
+
+  window.ITUpgradeV9 = { MAX_PLAYERS, TOKENS_6, PALETTE_6, AudioEngine };
+
+  const musicBtn = document.getElementById('itMusicBtn');
+  const sfxBtn = document.getElementById('itSfxBtn');
+  musicBtn?.addEventListener('click', () => {
+    AudioEngine.toggleMusic();
+    musicBtn.classList.toggle('active', AudioEngine.isMusicOn());
+  });
+  sfxBtn?.addEventListener('click', () => {
+    AudioEngine.toggleSfx();
+    sfxBtn.classList.toggle('active', AudioEngine.isSfxOn());
+  });
+  sfxBtn?.classList.add('active');
+})();
+</script></body>
 </html>
